@@ -1,14 +1,10 @@
 -- ARIA: Autonomous Incident Response Intelligence Agent
--- Run this in Supabase SQL Editor
-
--- Drop existing (for clean setup)
-DROP TABLE IF EXISTS audit_log CASCADE;
-DROP TABLE IF EXISTS actions CASCADE;
-DROP TABLE IF EXISTS agent_runs CASCADE;
-DROP TABLE IF EXISTS incidents CASCADE;
+-- SAFE ADDITIVE MIGRATION — only creates new tables, touches nothing existing
+-- Your GBrain tables (minion_jobs, pages, content_chunks, etc.) are untouched.
+-- Run this in Supabase SQL Editor: https://supabase.com/dashboard/project/zghdvjwzdvqhgltrirrm/sql
 
 -- incidents: incoming enterprise alerts
-CREATE TABLE incidents (
+CREATE TABLE IF NOT EXISTS incidents (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   type TEXT NOT NULL CHECK (type IN ('database','security','api','compliance','service')),
   severity TEXT NOT NULL CHECK (severity IN ('critical','high','medium','low')),
@@ -20,13 +16,13 @@ CREATE TABLE incidents (
   resolved_at TIMESTAMPTZ
 );
 
--- agent_runs: each agent's execution record
-CREATE TABLE agent_runs (
+-- agent_runs: execution record for each of the 5 agents per incident
+CREATE TABLE IF NOT EXISTS agent_runs (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   incident_id UUID NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
   agent_name TEXT NOT NULL CHECK (agent_name IN ('monitor','triage','investigate','respond','audit')),
   model TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running','done','error')),
+  status TEXT NOT NULL DEFAULT 'idle' CHECK (status IN ('idle','running','done','error')),
   input JSONB NOT NULL DEFAULT '{}',
   output JSONB,
   chain_of_thought TEXT,
@@ -34,8 +30,8 @@ CREATE TABLE agent_runs (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- actions: what ARIA decided to do
-CREATE TABLE actions (
+-- actions: what ARIA's respond agent decides to do
+CREATE TABLE IF NOT EXISTS actions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   incident_id UUID NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
   action_type TEXT NOT NULL CHECK (action_type IN ('ticket','notification','runbook','escalation')),
@@ -47,8 +43,8 @@ CREATE TABLE actions (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- audit_log: immutable record (INSERT only — never UPDATE or DELETE)
-CREATE TABLE audit_log (
+-- audit_log: immutable record — INSERT only, never UPDATE or DELETE
+CREATE TABLE IF NOT EXISTS audit_log (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   incident_id UUID NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
   event TEXT NOT NULL,
@@ -58,30 +54,45 @@ CREATE TABLE audit_log (
 );
 
 -- Indexes
-CREATE INDEX idx_incidents_status ON incidents(status);
-CREATE INDEX idx_incidents_severity ON incidents(severity);
-CREATE INDEX idx_agent_runs_incident ON agent_runs(incident_id);
-CREATE INDEX idx_actions_incident ON actions(incident_id);
-CREATE INDEX idx_audit_log_incident ON audit_log(incident_id);
+CREATE INDEX IF NOT EXISTS idx_incidents_status   ON incidents(status);
+CREATE INDEX IF NOT EXISTS idx_incidents_severity ON incidents(severity);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_incident ON agent_runs(incident_id);
+CREATE INDEX IF NOT EXISTS idx_actions_incident    ON actions(incident_id);
+CREATE INDEX IF NOT EXISTS idx_audit_log_incident  ON audit_log(incident_id);
 
--- Enable Supabase Realtime
-ALTER TABLE incidents REPLICA IDENTITY FULL;
-ALTER TABLE agent_runs REPLICA IDENTITY FULL;
-ALTER TABLE actions REPLICA IDENTITY FULL;
+-- Enable Supabase Realtime for live UI updates
+ALTER TABLE incidents   REPLICA IDENTITY FULL;
+ALTER TABLE agent_runs  REPLICA IDENTITY FULL;
+ALTER TABLE actions     REPLICA IDENTITY FULL;
 
--- Row Level Security (open for hackathon — lock down in prod)
-ALTER TABLE incidents ENABLE ROW LEVEL SECURITY;
+-- Row Level Security (open for hackathon)
+ALTER TABLE incidents  ENABLE ROW LEVEL SECURITY;
 ALTER TABLE agent_runs ENABLE ROW LEVEL SECURITY;
-ALTER TABLE actions ENABLE ROW LEVEL SECURITY;
-ALTER TABLE audit_log ENABLE ROW LEVEL SECURITY;
+ALTER TABLE actions    ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_log  ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "public_read" ON incidents FOR SELECT USING (true);
-CREATE POLICY "public_insert" ON incidents FOR INSERT WITH CHECK (true);
-CREATE POLICY "public_update" ON incidents FOR UPDATE USING (true);
-CREATE POLICY "public_read" ON agent_runs FOR SELECT USING (true);
-CREATE POLICY "public_insert" ON agent_runs FOR INSERT WITH CHECK (true);
-CREATE POLICY "public_update" ON agent_runs FOR UPDATE USING (true);
-CREATE POLICY "public_read" ON actions FOR SELECT USING (true);
-CREATE POLICY "public_insert" ON actions FOR INSERT WITH CHECK (true);
-CREATE POLICY "public_read" ON audit_log FOR SELECT USING (true);
-CREATE POLICY "public_insert" ON audit_log FOR INSERT WITH CHECK (true);
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename='incidents' AND policyname='aria_read') THEN
+    CREATE POLICY "aria_read"   ON incidents  FOR SELECT USING (true);
+    CREATE POLICY "aria_insert" ON incidents  FOR INSERT WITH CHECK (true);
+    CREATE POLICY "aria_update" ON incidents  FOR UPDATE USING (true);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename='agent_runs' AND policyname='aria_read') THEN
+    CREATE POLICY "aria_read"   ON agent_runs FOR SELECT USING (true);
+    CREATE POLICY "aria_insert" ON agent_runs FOR INSERT WITH CHECK (true);
+    CREATE POLICY "aria_update" ON agent_runs FOR UPDATE USING (true);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename='actions' AND policyname='aria_read') THEN
+    CREATE POLICY "aria_read"   ON actions    FOR SELECT USING (true);
+    CREATE POLICY "aria_insert" ON actions    FOR INSERT WITH CHECK (true);
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename='audit_log' AND policyname='aria_read') THEN
+    CREATE POLICY "aria_read"   ON audit_log  FOR SELECT USING (true);
+    CREATE POLICY "aria_insert" ON audit_log  FOR INSERT WITH CHECK (true);
+  END IF;
+END $$;
+
+-- Verify (run this SELECT after migration to confirm all 4 tables exist)
+-- SELECT table_name FROM information_schema.tables
+-- WHERE table_schema = 'public'
+-- AND table_name IN ('incidents','agent_runs','actions','audit_log');
