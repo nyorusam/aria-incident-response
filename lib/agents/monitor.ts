@@ -1,4 +1,5 @@
 import { callGeminiFlash } from '../gemini'
+import { callClaude } from '../claude'
 import type { Incident } from '@/types/aria'
 
 export interface MonitorOutput {
@@ -9,8 +10,8 @@ export interface MonitorOutput {
   confidence: number
 }
 
-export async function runMonitorAgent(incident: Partial<Incident>): Promise<MonitorOutput> {
-  const prompt = `You are ARIA's Monitor Agent — the real-time alert classifier for enterprise incident response.
+function buildPrompt(incident: Partial<Incident>): string {
+  return `You are ARIA's Monitor Agent — the real-time alert classifier for enterprise incident response.
 
 Analyze this incoming alert and respond with ONLY valid JSON (no markdown, no explanation):
 
@@ -27,8 +28,29 @@ Respond with:
   "summary": "One sentence: what is happening and why it matters",
   "confidence": 0.0-1.0
 }`
+}
 
-  const raw = await callGeminiFlash(prompt)
+function parseOutput(raw: string): MonitorOutput {
   const cleaned = raw.replace(/```json\n?|\n?```/g, '').trim()
-  return JSON.parse(cleaned) as MonitorOutput
+  const start = cleaned.indexOf('{')
+  const end = cleaned.lastIndexOf('}')
+  const json = start >= 0 && end >= 0 ? cleaned.slice(start, end + 1) : cleaned
+  return JSON.parse(json) as MonitorOutput
+}
+
+export async function runMonitorAgent(incident: Partial<Incident>): Promise<MonitorOutput> {
+  const prompt = buildPrompt(incident)
+
+  try {
+    const raw = await callGeminiFlash(prompt)
+    return parseOutput(raw)
+  } catch (geminiErr) {
+    console.warn('Monitor: Gemini unavailable, falling back to Claude:', String(geminiErr).slice(0, 100))
+    const { text } = await callClaude(
+      'You are ARIA\'s Monitor Agent — classify enterprise incidents. Always respond with valid JSON only.',
+      prompt,
+      512
+    )
+    return parseOutput(text)
+  }
 }
